@@ -1,9 +1,20 @@
 import { renderFilm, type RenderParams } from "./film-renderer";
 
+export type FilmFormat = "35mm" | "120-6x7" | "120-1x1";
+export type CropAlign = "center" | "start" | "end";
+
+export interface RollFrameItem {
+  id: string;
+  url: string;
+  img: HTMLImageElement;
+  cropAlign: CropAlign;
+}
+
 export interface ContactSheetOptions {
-  images: HTMLImageElement[];
+  frames: RollFrameItem[];
   renderParams: Omit<RenderParams, "dateStamp">;
   rollTitle: string;
+  filmFormat: FilmFormat;
   columns?: 3 | 4;
 }
 
@@ -32,17 +43,20 @@ function drawRoundedRect(
 export async function generateContactSheet(
   options: ContactSheetOptions
 ): Promise<string | null> {
-  const { images, renderParams, rollTitle, columns = 4 } = options;
-  if (images.length === 0) return null;
+  const { frames, renderParams, rollTitle, filmFormat, columns = 4 } = options;
+  if (frames.length === 0) return null;
 
-  const cols = Math.min(columns, Math.max(1, images.length));
-  const rows = Math.ceil(images.length / cols);
+  const cols = Math.min(columns, Math.max(1, frames.length));
+  const rows = Math.ceil(frames.length / cols);
 
-  // Cell & film strip geometry (3:2 classic 35mm aspect ratio)
-  const frameW = 540;
-  const frameH = 360;
-  const stripHeaderH = 54; // Top sprocket + DX code rebate
-  const stripFooterH = 54; // Bottom sprocket + frame number rebate
+  // Gate dimensions based on selected film format
+  const frameW = filmFormat === "120-1x1" ? 440 : 540;
+  const frameH =
+    filmFormat === "120-1x1" ? 440 : filmFormat === "120-6x7" ? 462 : 360;
+
+  const is35mm = filmFormat === "35mm";
+  const stripHeaderH = is35mm ? 54 : 38;
+  const stripFooterH = is35mm ? 54 : 38;
   const stripTotalH = stripHeaderH + frameH + stripFooterH;
 
   const outerPadX = 64;
@@ -61,25 +75,20 @@ export async function generateContactSheet(
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
-  // 1. Deep Darkroom Contact Paper Background
+  // 1. Darkroom Contact Paper Background
   ctx.fillStyle = "#09090b";
   ctx.fillRect(0, 0, sheetW, sheetH);
 
-  // Subtle top lab header stamp
-  ctx.fillStyle = "#a1a1aa";
+  ctx.fillStyle = "#e4e4e7"; // zinc-200
   ctx.font = "bold 20px monospace";
-  ctx.textAlign = "left";
-  ctx.fillText(
-    `35MM.LAB // ${renderParams.stock.code} (ISO ${renderParams.stock.iso})`,
-    outerPadX,
-    46
-  );
-  ctx.textAlign = "right";
-  ctx.fillText(
-    `${images.length} EXP • ${new Date().toLocaleDateString()}`,
-    sheetW - outerPadX,
-    46
-  );
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  const dateStr = new Date().toLocaleDateString("en-US");
+  const cleanStockName = renderParams.stock.name.toUpperCase();
+  const headerText = `${filmFormat.toUpperCase()} LAB // ${cleanStockName} (ISO ${renderParams.stock.iso}) • ${frames.length} EXP • ${dateStr}`;
+
+  ctx.fillText(headerText, sheetW / 2, outerPadY / 2);
 
   // 2. Process & Draw Each Film Strip Row
   for (let r = 0; r < rows; r++) {
@@ -87,38 +96,42 @@ export async function generateContactSheet(
     const stripX = outerPadX - 20;
     const stripW = cols * frameW + (cols - 1) * colGap + 40;
 
-    // Celluloid acetate base slightly lighter than pitch black
     ctx.fillStyle = "#141417";
     ctx.fillRect(stripX, stripY, stripW, stripTotalH);
 
-    // Top & Bottom 35mm Sprocket Holes across the strip width
-    ctx.fillStyle = "#050506";
-    const sprocketW = 22;
-    const sprocketH = 15;
-    const sprocketPitch = 46;
-    for (let sx = stripX + 18; sx < stripX + stripW - 28; sx += sprocketPitch) {
-      drawRoundedRect(ctx, sx, stripY + 10, sprocketW, sprocketH, 3);
-      drawRoundedRect(
-        ctx,
-        sx,
-        stripY + stripTotalH - 10 - sprocketH,
-        sprocketW,
-        sprocketH,
-        3
-      );
+    // Draw sprocket perforations ONLY for 35mm (120 Medium Format uses solid edges)
+    if (is35mm) {
+      ctx.fillStyle = "#050506";
+      const sprocketW = 22;
+      const sprocketH = 15;
+      const sprocketPitch = 46;
+      for (
+        let sx = stripX + 18;
+        sx < stripX + stripW - 28;
+        sx += sprocketPitch
+      ) {
+        drawRoundedRect(ctx, sx, stripY + 10, sprocketW, sprocketH, 3);
+        drawRoundedRect(
+          ctx,
+          sx,
+          stripY + stripTotalH - 10 - sprocketH,
+          sprocketW,
+          sprocketH,
+          3
+        );
+      }
     }
 
-    // Draw each frame in this row
     for (let c = 0; c < cols; c++) {
       const idx = r * cols + c;
-      if (idx >= images.length) break;
+      if (idx >= frames.length) break;
 
+      const item = frames[idx];
       const fx = outerPadX + c * (frameW + colGap);
       const fy = stripY + stripHeaderH;
 
-      // Develop the individual photo through the WebGL film shader
       const developedUrl = renderFilm(
-        images[idx],
+        item.img,
         { ...renderParams, dateStamp: null },
         900
       );
@@ -126,7 +139,7 @@ export async function generateContactSheet(
       if (developedUrl) {
         const devImg = await loadImage(developedUrl);
 
-        // Cover-crop into 3:2 35mm gate
+        // Per-frame directional crop inside the chosen film gate
         const srcAspect = devImg.width / devImg.height;
         const dstAspect = frameW / frameH;
         let sx = 0;
@@ -136,26 +149,42 @@ export async function generateContactSheet(
 
         if (srcAspect > dstAspect) {
           sw = devImg.height * dstAspect;
-          sx = (devImg.width - sw) / 2;
+          const maxOffsetX = devImg.width - sw;
+          sx =
+            item.cropAlign === "start"
+              ? 0
+              : item.cropAlign === "end"
+                ? maxOffsetX
+                : maxOffsetX / 2;
         } else {
           sh = devImg.width / dstAspect;
-          sy = (devImg.height - sh) / 2;
+          const maxOffsetY = devImg.height - sh;
+          sy =
+            item.cropAlign === "start"
+              ? 0
+              : item.cropAlign === "end"
+                ? maxOffsetY
+                : maxOffsetY / 2;
         }
 
         ctx.drawImage(devImg, sx, sy, sw, sh, fx, fy, frameW, frameH);
       }
 
-      // Film rebate amber edge markings (stock code above, frame # below)
-      ctx.fillStyle = "#f59e0b";
+      // Film rebate edge markings
+      ctx.fillStyle = is35mm ? "#f59e0b" : "#e4e4e7";
       ctx.font = "bold 13px monospace";
       ctx.textAlign = "left";
-      ctx.fillText(`▸ ${renderParams.stock.code}`, fx + 4, stripY + 42);
+      ctx.fillText(
+        `▸ ${renderParams.stock.code}`,
+        fx + 4,
+        stripY + (is35mm ? 42 : 25)
+      );
 
       ctx.textAlign = "center";
       ctx.fillText(
-        `${idx + 1}          ${idx + 1}A`,
+        is35mm ? `${idx + 1}          ${idx + 1}A` : `EXP ${idx + 1}`,
         fx + frameW / 2,
-        stripY + stripTotalH - 31
+        stripY + stripTotalH - (is35mm ? 31 : 14)
       );
     }
   }

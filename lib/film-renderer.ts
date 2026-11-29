@@ -1,4 +1,15 @@
 import type { FilmStock } from "./film-stocks";
+import {
+  applyOpticalImperfections,
+  type OpticalParams,
+} from "./film-optics";
+import {
+  applyStyleAndWhiteBalance,
+  DEFAULT_STYLE,
+  DEFAULT_WB,
+  type FilmStyleParams,
+  type WhiteBalanceParams,
+} from "./film-style";
 
 export interface RenderParams {
   stock: FilmStock;
@@ -7,6 +18,28 @@ export interface RenderParams {
   halation: number; // 0.0 to 1.0
   fade: number; // 0.0 to 0.2
   dateStamp: string | null; // e.g., "'98 11 28"
+}
+
+export interface RenderParams {
+  stock: FilmStock;
+  exposure: number;
+  grain: number;
+  halation: number;
+  fade: number;
+  dateStamp: string | null;
+  optics?: OpticalParams;
+}
+
+export interface RenderParams {
+  stock: FilmStock;
+  exposure: number;
+  grain: number;
+  halation: number;
+  fade: number;
+  dateStamp: string | null;
+  style?: FilmStyleParams;
+  wb?: WhiteBalanceParams;
+  optics?: OpticalParams;
 }
 
 const VERTEX_SHADER = `
@@ -321,6 +354,21 @@ export function renderFilm(
   if (!ctx) return null;
 
   ctx.drawImage(glCanvas, 0, 0);
+
+  if (params.style || params.wb) {
+    applyStyleAndWhiteBalance(
+      ctx,
+      sourceImage,
+      outCanvas.width,
+      outCanvas.height,
+      params.style ?? DEFAULT_STYLE,
+      params.wb ?? DEFAULT_WB
+    );
+  }
+
+  if (params.optics) {
+    applyOpticalImperfections(ctx, outCanvas.width, outCanvas.height, params.optics);
+  }
 
   if (params.dateStamp) {
     const fontSize = Math.max(18, Math.round(h * 0.032));

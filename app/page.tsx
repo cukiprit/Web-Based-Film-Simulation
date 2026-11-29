@@ -1,4 +1,4 @@
-import { FilmStudio } from "@/components/darkroom/film-studio";
+import { FilmStudio } from "@/components/studio/film-studio";
 
 export default function HomePage() {
   return (
